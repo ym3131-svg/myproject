@@ -12,7 +12,7 @@ class FoursquareAuthError(RuntimeError):
 
 
 class FoursquareRequestError(RuntimeError):
-    """Raised for non-auth API errors (4xx/5xx)."""
+    """Raised for non-auth API errors (4xx/5xx) or network/JSON errors."""
 
 
 @dataclass
@@ -36,11 +36,14 @@ class RestaurantClient:
             "X-Places-Api-Version": self.version,
         }
 
-    def _get(self, url: str, params: Optional[Dict[str, Union[str, int]]] = None) -> Dict[str, Any]:
+    def _get(
+        self, url: str, params: Optional[Dict[str, Union[str, int]]] = None
+    ) -> Dict[str, Any]:
         try:
             resp = requests.get(url, headers=self._headers(), params=params, timeout=20)
         except requests.exceptions.RequestException as e:
-            raise requests.exceptions.RequestException(f"Network error calling Foursquare: {e}") from e
+            # Prefer raising your own package exception (cleaner API for users)
+            raise FoursquareRequestError(f"Network error calling Foursquare: {e}") from e
 
         if resp.status_code in (401, 403):
             raise FoursquareAuthError(f"Auth error ({resp.status_code}): {resp.text}")
@@ -59,46 +62,37 @@ class RestaurantClient:
         query: str,
         near: str,
         limit: int = 10,
-        radius: Optional[int] = None,
-        categories: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Search for places using Foursquare /places/search.
-
-        Note: this returns the raw JSON payload. Use utils.places_to_dataframe(...)
-        or the CLI to get a DataFrame.
+        Search for places using /places/search with `near`,
+        fetch results and filter locally
+        using the returned `distance_m`.
         """
         if not query or not isinstance(query, str):
             raise ValueError("`query` must be a non-empty string.")
         if not near or not isinstance(near, str):
-            raise ValueError("`near` must be a non-empty string, e.g. 'Atlanta, GA'.")
+            raise ValueError("`near` must be a non-empty string, e.g. 'New York, NY'.")
         if limit <= 0 or limit > 50:
             raise ValueError("`limit` must be between 1 and 50.")
 
         url = f"{self.base_url}/places/search"
-        params: Dict[str, Union[str, int]] = {"query": query, "near": near, "limit": limit}
-        if radius is not None:
-            if radius <= 0:
-                raise ValueError("`radius` must be a positive integer (meters).")
-            params["radius"] = radius
-        if categories is not None:
-            params["categories"] = categories
-
+        params: Dict[str, Union[str, int]] = {
+            "query": query,
+            "near": near,
+            "limit": limit,
+        }
         return self._get(url, params=params)
 
     def get_place_details(self, fsq_place_id: str) -> Dict[str, Any]:
         """
         Fetch details for a single place.
 
-        We request common useful fields like rating, price, and hours (when available).
         """
         if not fsq_place_id or not isinstance(fsq_place_id, str):
             raise ValueError("`fsq_place_id` must be a non-empty string.")
 
         url = f"{self.base_url}/places/{fsq_place_id}"
 
-        # Foursquare supports a `fields` query param. If fields are unavailable or vary,
-        # this still safely returns whatever the API provides.
         params: Dict[str, Union[str, int]] = {
             "fields": ",".join(
                 [
@@ -106,7 +100,6 @@ class RestaurantClient:
                     "name",
                     "categories",
                     "location",
-                    "geocodes",
                     "rating",
                     "price",
                     "hours",
